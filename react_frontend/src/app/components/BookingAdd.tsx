@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
+import { useRouter } from "next/navigation";
 import { createBooking, createBookingForCustomer } from "../api/booking.api";
 import { fetchRooms, getBookedPeriods, type BookedPeriod, type Room } from "../api/room.api";
 import { extractErrorMessage } from "../api/apiClient";
@@ -28,6 +29,7 @@ interface BookingAddProps {
 
 const BookingAdd: React.FC<BookingAddProps> = ({ fixedRoomId, fixedRoomName, onBooked, bookedPeriods }) => {
   const { data: session } = useSession();
+  const router = useRouter();
   const isAdmin = session?.user?.role === "ADMIN";
   const isOrganisation = session?.user?.customerType === "ORGANISATION";
 
@@ -162,15 +164,8 @@ const BookingAdd: React.FC<BookingAddProps> = ({ fixedRoomId, fixedRoomName, onB
         discountCode: discountCode.trim() || undefined,
       });
 
-      const amount = result.payment?.amount;
-      setSuccess(
-        amount !== undefined
-          ? `Buchung wurde erfolgreich angelegt. Preis: ${currency.format(amount)}`
-          : "Buchung wurde erfolgreich angelegt."
-      );
-      resetForm();
-      setCheckVersion((v) => v + 1);
       onBooked?.();
+      router.push(`/bookings/${result.bookingId}/payment`);
     } catch (err) {
       console.error("Fehler beim Anlegen der Buchung:", err);
       setError("Buchung konnte nicht gespeichert werden (Fehler vom Server).");

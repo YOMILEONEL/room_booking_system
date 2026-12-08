@@ -19,7 +19,8 @@ Person klickt "Jetzt bezahlen" (BookingTable.tsx, nur Kunde/Organisation, nicht 
 Stripe-gehostete Zahlungsseite
   → Person zahlt mit einer Testkarte
 
-  ├─ Redirect zurück zu /profile?payment=success bzw. ?payment=cancelled (sofort, informativ)
+  ├─ Redirect zurück zu /bookings/{bookingId}/payment?payment=success bzw. ?payment=cancelled
+  │   (sofort; die Seite wartet bei success per Polling auf die Bestätigung durch den Webhook)
   └─ Asynchron, unabhängig vom Redirect: Stripe schickt einen Webhook
        POST /payment/stripe/webhook (checkout.session.completed)
        → Signatur geprüft, Payment über client_reference_id gefunden
@@ -29,9 +30,10 @@ Stripe-gehostete Zahlungsseite
 
 **Wichtig**: Der Redirect zurück (`success_url`) bedeutet nicht zwingend, dass die Buchung schon
 als bezahlt in der DB steht - das passiert erst, wenn der Webhook ankommt (in der Praxis meist
-innerhalb von Sekunden, aber nicht synchron mit dem Redirect). `/profile` zeigt deshalb bei
-`?payment=success` einen Hinweis, kein "fertig"-Häkchen - siehe `PaymentStatusBanner` in
-`react_frontend/src/app/profile/page.tsx`.
+innerhalb von Sekunden, aber nicht synchron mit dem Redirect). Die Zahlungsseite
+`/bookings/{bookingId}/payment` zeigt deshalb bei `?payment=success` "Zahlung wird bestätigt …"
+und lädt die Buchung per Polling neu, bis sie `PAID` ist. Das gilt für alle Checkouts, auch die
+aus dem Profil gestarteten. Aufgebaut wird die URL in `StripeServiceImpl.buildReturnUrl`.
 
 ## Warum Stripe Checkout (gehostete Seite), nicht Stripe Elements
 
@@ -41,19 +43,42 @@ komplette PCI-Compliance-Scope bleibt bei Stripe. Nur ein Redirect zur von Strip
 und zurück, passt zum bereits redirect-basierten Stil dieser App (z. B. NextAuth-Login) und ist
 der von Stripe selbst empfohlene einfachste Einstieg.
 
+## Wiederverwendung der Session und Doppelzahlungen
+
+- **Pro Zahlung höchstens eine offene Session.** Beim erneuten "Jetzt bezahlen" ruft das Backend die
+  gespeicherte Session bei Stripe ab: `open` → dieselbe URL, `expired` oder Abruf fehlgeschlagen →
+  neue Session, `complete` (bei Stripe bezahlt, Webhook noch nicht verarbeitet) → `409 "Zahlung wird
+  gerade bestätigt"`. Die Zahlung wird dabei per `SELECT ... FOR UPDATE` gesperrt, parallele Klicks
+  erzeugen also genau eine Session.
+- **Gültigkeit 30 Minuten** (`StripeServiceImpl.SESSION_VALIDITY`, `expires_at`; Stripe verlangt
+  mindestens 30 Minuten, daher 1 Minute Sicherheitsabstand). Danach legt der nächste Klick eine neue an.
+- **Doppelzahlung erkannt**: Kommt `checkout.session.completed` für eine bereits `PAID`e Zahlung mit
+  einer *anderen* Session, bleibt der Status unverändert, das Backend loggt WARN und speichert einen
+  Eintrag in `duplicate_payments` (einmal pro Session). Stripe bekommt weiterhin 200.
+- **Webhook serialisiert**: `PaymentService.applyStripePayment` lädt die Zahlung in einer Transaktion
+  mit demselben Row-Lock, parallele Webhooks (und Checkout-Aufrufe) laufen also nacheinander.
+  Als "gleiche Session, Redelivery" gilt nur `Payment.paidStripeSessionId` (vom Webhook gesetzt);
+  wurde manuell bestätigt (`PUT /payment/{id}/confirm`), ist es leer, und eine spätere Stripe-Zahlung
+  zählt als Doppelzahlung.
+- **Admin-Seite `/admin/duplicate-payments`** (API: `GET /payment/duplicates`,
+  `PUT /payment/duplicates/{id}/resolve`): Der Betrag wird manuell im Stripe-Dashboard erstattet,
+  danach "als erledigt" markieren (`resolvedAt`). Es gibt keine automatische Erstattung.
+
 ## Beteiligte Dateien
 
 | Datei | Rolle |
 |---|---|
-| `payment/model/Payment.java` | Neues Feld `stripeCheckoutSessionId` (nur Nachvollziehbarkeit, nicht für die Zuordnung im Webhook) |
+| `payment/model/Payment.java` | Feld `stripeCheckoutSessionId` (aktuelle Session, wird zur Wiederverwendung gelesen; nicht für die Zuordnung im Webhook) |
+| `payment/service/StripeGateway.java`/`Impl` | Dünne Naht um die Stripe-API (Session anlegen/abrufen), damit der Service ohne Netzwerk testbar ist |
+| `payment/model/DuplicatePayment.java` | Tabelle `duplicate_payments` (Migration `V2`): erkannte Doppelzahlungen |
 | `payment/service/StripeService.java`/`Impl` | Checkout Session anlegen, Webhook verifizieren+verarbeiten |
 | `payment/service/PaymentService.java`/`Impl` | `markPaid(Payment)` - die eigentliche "auf bezahlt setzen + Rechnung erzeugen"-Logik, von Stripe-Webhook **und** Admin-Override genutzt |
-| `payment/Controller/PaymentController.java` | `POST /payment/{id}/checkout-session` |
+| `payment/Controller/PaymentController.java` | `POST /payment/{id}/checkout-session`, Admin: `GET /payment/duplicates`, `PUT /payment/duplicates/{id}/resolve` |
 | `payment/Controller/StripeWebhookController.java` | `POST /payment/stripe/webhook` (öffentlich) |
 | `user/configuration/SecurityConfig.java` | Erlaubt `/payment/stripe/webhook` ohne Bearer-Token |
 | `react_frontend/src/app/api/payment.api.ts` | `createCheckoutSession(paymentId)` |
 | `react_frontend/src/app/components/BookingTable.tsx` | "Jetzt bezahlen"-Button (nur Kunde/Organisation, `payment.status === "PENDING"`) |
-| `react_frontend/src/app/profile/page.tsx` | Zeigt Erfolg/Abbruch-Hinweis nach dem Stripe-Redirect |
+| `react_frontend/src/app/bookings/[id]/payment/page.tsx` | Zahlungsseite: Zusammenfassung, Bezahlen, Erfolg/Abbruch-Hinweis und Polling nach dem Stripe-Redirect |
 
 ## Lokal testen: Webhook-Weiterleitung einrichten
 
@@ -156,9 +181,11 @@ Absturzes, der Rest der App läuft normal weiter - gleiches Muster wie `OPENAI_A
   deckt den Regelfall vollständig ab. Asynchrone Zahlungsmethoden (z. B. SEPA-Lastschrift, die
   Tage braucht) bräuchten zusätzlich `checkout.session.async_payment_succeeded`/
   `..._payment_failed` - nicht implementiert, da Checkout hier nur Kartenzahlung anbietet.
-- **Keine Rückerstattungen/Refunds.** Weder eine Oberfläche dafür noch ein Webhook-Handler für
+- **Keine automatischen Rückerstattungen/Refunds.** Doppelzahlungen werden nur erkannt und angezeigt, erstattet wird manuell im Stripe-Dashboard. Weder eine Oberfläche dafür noch ein Webhook-Handler für
   `charge.refunded` - eine Rückerstattung im Stripe-Dashboard ändert den `PAID`-Status hier nicht
   automatisch zurück.
+- **Lock während Stripe-Aufrufen.** `createCheckoutSessionUrl` hält Zeilen-Lock und DB-Verbindung während `retrieve`/`create` bei Stripe; ein hängendes Stripe blockiert damit auch den Webhook derselben Zahlung. Begrenzt durch Timeouts im `StripeGatewayImpl` (5 s Connect, 15 s Read, Client einmal erzeugt).
+- **Restfenster bei Doppelzahlung.** Eine bereits geöffnete Stripe-Seite (anderer Tab) kann bis zum Ablauf der Session (30 Minuten) noch bezahlt werden; das wird nur erkannt, nicht verhindert.
 - **Kein Stripe-Connect/Marketplace-Modell.** Ein einzelnes Stripe-Konto für den gesamten
   Betreiber, keine Auszahlung an einzelne Raumanbieter.
 - **Kein Retry/Backoff bei einem vorübergehend nicht erreichbaren Backend.** Stripe wiederholt

@@ -56,7 +56,7 @@ public class SecurityConfig {
                                 // Prometheus (docker-compose.yml, "monitoring" profile) scrapes
                                 // /actuator/prometheus on a schedule - it has no JWT to send.
                                 // Only health/info/prometheus are exposed at all (see
-                                // application.properties management.endpoints.web.exposure.include).
+                                // application.yml management.endpoints.web.exposure.include).
                                 .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
                                 // Stripe calls this directly, with no JWT - security comes from
                                 // StripeServiceImpl's webhook signature check instead. See

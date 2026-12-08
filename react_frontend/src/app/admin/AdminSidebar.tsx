@@ -12,6 +12,7 @@ const links = [
   { href: "/admin/bookings", label: "Buchungen" },
   { href: "/admin/users", label: "Benutzer" },
   { href: "/admin/discount-codes", label: "Rabattcodes" },
+  { href: "/admin/duplicate-payments", label: "Doppelzahlungen" },
 ];
 
 export default function AdminSidebar({

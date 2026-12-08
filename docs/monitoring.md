@@ -38,13 +38,76 @@ Monitoring-Container nicht mit - sie laufen unabhängig weiter bzw. bleiben aus,
 zuletzt explizit gestartet wurde. Zum gezielten Stoppen: `docker compose --profile monitoring
 stop prometheus loki grafana`.
 
+Läuft das Backend schon, bevor Loki gestartet wird, gehen die Log-Zeilen aus diesem Zeitraum (z. B.
+die Start-Meldungen) nicht nach Loki - im Backend-Log erscheinen dann `ERROR ... loki4j ...
+UnresolvedAddressException`-Zeilen. Harmlos; wer die Start-Logs in Loki sehen will, startet danach
+einmal `docker compose restart backend`.
+
+## Dashboards
+
+Die Dashboards sind **von Hand in Grafana angelegt** (u. a. "Zahlungen / Stripe" und "Logs"), nicht
+per Provisioning aus dem Repo. Sie liegen im Docker-Volume `grafana-data` und überleben Neustarts
+und `docker compose down` - aber **nicht** `docker compose down -v`. Wer sie sichern oder ins Repo
+übernehmen will: Dashboard → Export → "Export as JSON".
+
+Alle Abfragen nutzen das Prometheus-Label `application="bookingssystem"` (aus
+`management.metrics.tags.application`) bzw. die Loki-Labels `app` und `level` (siehe unten).
+
+### API-Gesundheit (Prometheus)
+
+| Panel | Visualisierung | Abfrage | Einstellungen | Wozu |
+|---|---|---|---|---|
+| Anfragen pro Sekunde je Endpunkt | Time series | `sum by (uri) (rate(http_server_requests_seconds_count{application="bookingssystem"}[5m]))` | Unit `requests/sec`, Legend `{{uri}}` | Nutzungsspitzen, meistgenutzte Endpunkte |
+| Serverfehler (5xx) | Stat | `sum(rate(http_server_requests_seconds_count{application="bookingssystem", status=~"5.."}[5m]))` | Thresholds grün / ab `0.01` rot | Sollte praktisch immer 0 sein |
+| Client-Fehler nach Status (1 h) | Table | `sum by (status, uri) (increase(http_server_requests_seconds_count{application="bookingssystem", status=~"4.."}[1h]))` | Type `Instant`, Format `Table` | Häufungen von 400/401/403/404/409 |
+| Ø Antwortzeit je Endpunkt | Time series | `sum by (uri) (rate(http_server_requests_seconds_sum{application="bookingssystem"}[5m])) / sum by (uri) (rate(http_server_requests_seconds_count{application="bookingssystem"}[5m]))` | Unit `seconds`, Legend `{{uri}}` | Langsame Endpunkte (Checkout langsam → meist Stripe) |
+| Langsamste Anfrage je Endpunkt | Bar gauge | `max by (uri) (http_server_requests_seconds_max{application="bookingssystem"})` | Unit `seconds`, grün / ab `1` gelb / ab `3` rot | Ausreißer, die im Durchschnitt untergehen |
+
+Echte Perzentile (p95) sind nicht verfügbar - dafür müsste
+`management.metrics.distribution.percentiles-histogram.http.server.requests=true` gesetzt werden.
+
+### Zahlungen / Stripe (Prometheus + Loki)
+
+| Panel | Visualisierung | Abfrage | Einstellungen | Wozu |
+|---|---|---|---|---|
+| Stripe-Webhook nach Status (1 h) | Bar chart | `sum by (status) (increase(http_server_requests_seconds_count{uri="/payment/stripe/webhook"}[1h]))` | **Type `Instant`, Format `Table`**, X Axis `status`, Legend `{{status}}` | `200` = verarbeitet; **`400` = Signatur ungültig** (`STRIPE_WEBHOOK_SECRET` passt nicht, siehe `docs/stripe-payments.md`) |
+| Blockierte Zahlungsversuche (409) | Stat | `sum(increase(http_server_requests_seconds_count{uri="/payment/{id}/checkout-session", status="409"}[1h]))` | grün / ab `1` orange | Schon bezahlt oder Webhook ausstehend; viele 409 → Webhook-Problem |
+| Stripe-Logs | Logs (Loki) | `{app="bookingssystem"} \|= "[stripe]"` | Timestamps, Wrap lines | Bestätigte Zahlungen, Warnungen, Doppelzahlungen |
+| Doppelzahlungen (24 h) | Stat (Loki) | `sum(count_over_time({app="bookingssystem"} \|= "DUPLICATE PAYMENT" [24h]))` | No value `0`, grün / ab `1` rot | Jeder Fall: im Stripe-Dashboard erstatten, unter Verwaltung → Doppelzahlungen erledigen |
+| Stripe nicht erreichbar | Logs (Loki) | `{app="bookingssystem", level="WARN"} \|= "could not be retrieved"` | wie Stripe-Logs | Netzwerk-/Stripe-Probleme beim Wiederverwenden einer Session |
+
+Der Bar chart braucht zwingend eine **Instant**-Abfrage - mit `Range` zeichnet er einen Balken pro
+Zeitpunkt statt einen pro Statuscode.
+
+### Ressourcen (Prometheus)
+
+| Panel | Visualisierung | Abfrage | Einstellungen | Wozu |
+|---|---|---|---|---|
+| Heap-Speicher | Time series | A: `sum(jvm_memory_used_bytes{application="bookingssystem", area="heap"})`, B: `sum(jvm_memory_max_bytes{application="bookingssystem", area="heap"})` | zwei Abfragen, Unit `bytes (IEC)`, Legend `belegt` / `maximum` | Steigende Untergrenze → Speicherleck |
+| CPU-Auslastung | Gauge | `process_cpu_usage{application="bookingssystem"}` | Unit `Percent (0.0-1.0)`, grün / ab `0.7` gelb / ab `0.9` rot | Last |
+| Datenbank-Verbindungen | Time series | A: `hikaricp_connections_active{application="bookingssystem"}`, B: `hikaricp_connections_pending{application="bookingssystem"}` | zwei Abfragen, Legend `aktiv` / `wartend` | Checkout hält einen Row-Lock während des Stripe-Aufrufs; `wartend` > 0 → Stripe oder DB langsam |
+| Fehler-Logs pro Minute | Time series | `sum(rate(logback_events_total{application="bookingssystem", level="error"}[5m])) * 60` | Draw style `Bars` | Fehlertrend |
+
+### Logs (Loki)
+
+| Panel | Visualisierung | Abfrage | Wozu |
+|---|---|---|---|
+| Fehler-Logs | Logs | `{app="bookingssystem", level="ERROR"}` | Alle Fehler inkl. Stacktrace |
+| Fehler zählen | Time series | `sum(count_over_time({app="bookingssystem", level="ERROR"}[5m]))` | Fehleranzahl je 5 Minuten direkt aus Loki |
+
+Einzelsuche (z. B. nach einer Buchungs- oder Zahlungs-ID) bewusst ohne eigenes Panel, direkt unter
+**Explore**: `{app="bookingssystem"} |= "<ID>"`.
+
+**"No data" ist bei den Log-Panels oft normal:** Das Backend loggt erfolgreiche Anfragen nicht, nur
+Start, Warnungen, Fehler und Stripe-Ereignisse. Fehler-Logs und Doppelzahlungen sollen leer sein.
+
 ## Wie die Verbindung funktioniert
 
 ### Metriken: Backend → Prometheus (Pull)
 
 - `spring-boot-starter-actuator` + `micrometer-registry-prometheus` (siehe `pom.xml`) exponieren
   `/actuator/prometheus` im Prometheus-Textformat.
-- `application.properties` gibt zusätzlich nur `health`, `info` und `prometheus` frei
+- `application.yml` gibt zusätzlich nur `health`, `info` und `prometheus` frei
   (`management.endpoints.web.exposure.include`) - bewusst nicht der volle `/actuator/**`-Umfang
   (`env`, `beans`, ...), der Konfigurationsdetails preisgeben würde.
 - `SecurityConfig` erlaubt genau diese drei Pfade ohne Bearer-Token (`permitAll()`) - Prometheus
@@ -60,7 +123,7 @@ stop prometheus loki grafana`.
   konfiguriert ihn zusätzlich zum normalen Konsolen-Appender (`docker logs booking-backend` zeigt
   also weiterhin alles wie bisher).
 - Ziel-URL kommt aus `LOKI_URL` (docker-compose.yml, Default `http://loki:3100/loki/api/v1/push`)
-  über `application.properties`s `loki.url`.
+  über `loki.url` in `application.yml`.
 - Label `level` (aus `%level`) + `app=bookingssystem` - bewusst wenige, kardinalitätsarme Labels;
   alles andere (Thread, Logger, Nachricht, Stacktrace) bleibt als durchsuchbarer Log-Text
   erhalten, wird aber nicht als Label indiziert (Loki-Best-Practice, sonst explodiert der Index).
@@ -77,10 +140,17 @@ gebaut und passt zur aktuellen Spring-Boot-Version.
 
 ## Was noch fehlt (bewusst nicht gebaut)
 
-- Kein vorgefertigtes Grafana-Dashboard (JSON) - Explore reicht für den aktuellen Bedarf; ein
-  Dashboard mit Panels für Request-Rate/Latenz/Fehlerrate lässt sich in Grafana selbst bauen und
-  z. B. als JSON exportieren, falls gewünscht.
-- Kein Alerting (Prometheus Alertmanager oder Grafana Alerting) konfiguriert.
+- Dashboards nicht im Repo: Sie sind von Hand in Grafana angelegt (siehe "Dashboards") und nicht
+  als JSON unter `monitoring/grafana/provisioning/` hinterlegt - eine frische Grafana-Instanz (oder
+  `docker compose down -v`) startet ohne sie.
+- Kein Alerting (Prometheus Alertmanager oder Grafana Alerting) konfiguriert. Sinnvolle erste
+  Regeln, falls gewünscht:
+  - **Doppelzahlung erkannt** (Loki): `sum(count_over_time({app="bookingssystem"} |= "DUPLICATE PAYMENT" [5m])) > 0`, sofort.
+  - **Stripe-Webhook-Signatur falsch** (Prometheus): `sum(increase(http_server_requests_seconds_count{uri="/payment/stripe/webhook", status="400"}[15m])) > 0`, sofort.
+  - **Serverfehler** (Prometheus): 5xx-Rate > 0 für 5 Minuten.
+
+  Für Benachrichtigungen per E-Mail fehlt Grafana ein SMTP-Server (nicht in `docker-compose.yml`
+  konfiguriert); ohne SMTP gehen z. B. Discord-/Slack-/Telegram-Webhooks als Contact Point.
 - Kein Pro-Nutzer-/Pro-Request-Tracing (kein Micrometer Tracing/OpenTelemetry) - nur Metriken +
   Logs, keine verteilten Traces. Für dieses Projekt (ein Backend, kein Microservice-Mesh) bringt
   Tracing aktuell wenig zusätzlichen Wert gegenüber Metriken + Logs.

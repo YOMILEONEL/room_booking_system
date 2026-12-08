@@ -39,13 +39,20 @@ public class Payment {
     @Column(length = 80)
     private String appliedDiscountCode;
 
-    // Set when a Stripe Checkout Session is created for this payment (StripeServiceImpl).
-    // No nullable=false - added after payments already existed, same reasoning as
-    // AssistantMessage.session. Only used for traceability/idempotency on the create-session
-    // side; the webhook itself correlates back to a Payment via Session.client_reference_id
-    // (= this payment's own id), not this column.
+    // The Stripe Checkout Session currently open for this payment (StripeServiceImpl). Read when
+    // "pay now" is clicked again: an open session is reused instead of creating a second one.
+    // The webhook overwrites it with the session that was actually paid. No nullable=false -
+    // added after payments already existed, same reasoning as AssistantMessage.session. The
+    // webhook still finds the Payment via Session.client_reference_id (= this payment's id).
     @Column(length = 255)
     private String stripeCheckoutSessionId;
+
+    // The Checkout Session that actually completed this payment - set ONLY by the Stripe webhook
+    // (PaymentServiceImpl.applyStripePayment). Unlike stripeCheckoutSessionId it stays null when an
+    // admin confirms manually, so a later Stripe payment of a still-open session is not mistaken
+    // for a redelivery of the confirming event.
+    @Column(length = 255)
+    private String paidStripeSessionId;
 
     private Instant createdAt;
     private Instant paidAt;

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useSession } from "next-auth/react";
+import Link from "next/link";
 import { askAssistant, type AssistantResult } from "../api/assistant.api";
 import { createBooking, deleteBooking } from "../api/booking.api";
 import { fetchAssistantHistory, logAssistantMessage } from "../api/assistantSession.api";
@@ -30,6 +31,7 @@ type ChatMessage =
       discountCode?: string;
       status: ActionStatus;
       resultText?: string;
+      bookingId?: string;
     }
   | {
       id: string;
@@ -157,7 +159,7 @@ export default function AssistantChat({ sessionId }: { sessionId: string }) {
     sendQuestion(question);
   };
 
-  // Confirmation is a hard gate, not just a prompt suggestion: Gemini only ever proposes
+  // Confirmation is a hard gate, not just a prompt suggestion: the OpenAI model only ever proposes
   // roomId/dates via create_booking - the actual mutation happens here, through the same
   // createBooking() call the normal booking form uses, and only after this explicit click.
   const confirmBooking = async (msg: Extract<ChatMessage, { kind: "pending_booking" }>) => {
@@ -176,7 +178,7 @@ export default function AssistantChat({ sessionId }: { sessionId: string }) {
         amount !== undefined
           ? `Gebucht: ${msg.roomName}, ${formatLocalDate(msg.startDate)} – ${formatLocalDate(msg.endDate)}. Preis: ${currency.format(amount)}`
           : `Gebucht: ${msg.roomName}, ${formatLocalDate(msg.startDate)} – ${formatLocalDate(msg.endDate)}.`;
-      updateMessage(msg.id, { status: "confirmed", resultText });
+      updateMessage(msg.id, { status: "confirmed", resultText, bookingId: booking.bookingId });
       logAssistantMessage(sessionId, resultText).catch((err) => console.error("Verlauf konnte nicht gespeichert werden:", err));
     } catch (err) {
       console.error("Fehler beim Anlegen der Buchung:", err);
@@ -281,6 +283,14 @@ export default function AssistantChat({ sessionId }: { sessionId: string }) {
               {m.status === "processing" && <p className="text-text-muted">Wird verarbeitet...</p>}
               {m.status === "declined" && <p className="text-text-muted">Abgebrochen.</p>}
               {m.status === "confirmed" && <p className="text-success font-medium">{m.resultText}</p>}
+              {m.status === "confirmed" && m.kind === "pending_booking" && m.bookingId && (
+                <Link
+                  href={`/bookings/${m.bookingId}/payment`}
+                  className="justify-self-start text-sm font-semibold text-primary hover:text-primary-hover transition-colors"
+                >
+                  Jetzt bezahlen
+                </Link>
+              )}
               {m.status === "error" && <p className="text-danger font-medium">{m.resultText}</p>}
             </div>
           );
