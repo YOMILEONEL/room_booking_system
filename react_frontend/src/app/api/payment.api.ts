@@ -11,6 +11,31 @@ export type Payment = {
   appliedDiscountCode: string | null;
 };
 
+export type DuplicatePayment = {
+  id: string;
+  paymentId: string;
+  bookingId: string;
+  roomName: string | null;
+  customerEmail: string | null;
+  customerName: string | null;
+  amount: number;
+  stripeSessionId: string;
+  stripePaymentIntentId: string | null;
+  stripeEventId: string;
+  detectedAt: string;
+  resolvedAt: string | null;
+};
+
+// Admin only: all detected Stripe double payments, newest first.
+export async function fetchDuplicatePayments(): Promise<DuplicatePayment[]> {
+  return apiFetch<DuplicatePayment[]>(`${BASE}/duplicates`);
+}
+
+// Admin only: marks a double payment as refunded (done manually in the Stripe dashboard). Idempotent.
+export async function resolveDuplicatePayment(id: string): Promise<DuplicatePayment> {
+  return apiFetch<DuplicatePayment>(`${BASE}/duplicates/${id}/resolve`, { method: "PUT" });
+}
+
 // Technical admin-only override, no longer wired into the UI - see PaymentController.confirmPayment.
 export async function confirmPayment(paymentId: string): Promise<void> {
   await apiFetch<void>(`${BASE}/${paymentId}/confirm`, { method: "PUT" });

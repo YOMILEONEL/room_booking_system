@@ -1,6 +1,5 @@
 package steve.bookingssystem.payment.service;
 
-import com.stripe.StripeClient;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Event;
@@ -13,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import steve.bookingssystem.exception.ResourceNotFoundException;
 import steve.bookingssystem.payment.model.Payment;
 import steve.bookingssystem.payment.model.PaymentStatus;
@@ -21,6 +21,8 @@ import steve.bookingssystem.security.AuthorizationService;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 
@@ -30,8 +32,16 @@ public class StripeServiceImpl implements StripeService {
     private static final Logger log = LoggerFactory.getLogger(StripeServiceImpl.class);
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd.MM.yyyy");
 
+    /** How long a created Checkout Session stays payable. */
+    static final Duration SESSION_VALIDITY = Duration.ofMinutes(30);
+    // Stripe rejects expires_at less than 30 minutes ahead of *its* clock. Without this small
+    // margin, request latency/clock skew would turn an exact 30 minutes into an API error.
+    private static final Duration STRIPE_EXPIRY_MARGIN = Duration.ofMinutes(1);
+
     @Autowired
     private PaymentRepository paymentRepository;
+    @Autowired
+    private StripeGateway stripeGateway;
     @Autowired
     private AuthorizationService authorizationService;
     // Reused rather than duplicated: PaymentServiceImpl.markPaid already does status/paidAt/
@@ -47,18 +57,47 @@ public class StripeServiceImpl implements StripeService {
     @Value("${app.frontend-url}")
     private String frontendUrl;
 
+    /** Rücksprung-URL zur Zahlungsseite der Buchung (ohne doppelten Slash). */
+    String buildReturnUrl(UUID bookingId, String outcome) {
+        String base = frontendUrl.endsWith("/") ? frontendUrl.substring(0, frontendUrl.length() - 1) : frontendUrl;
+        return base + "/bookings/" + bookingId + "/payment?payment=" + outcome;
+    }
+
+    // @Transactional + row lock: the payment row stays locked until commit, so a parallel call
+    // for the same payment waits here and then finds the session id stored by the first one
+    // (reuse) instead of creating a second Checkout Session.
     @Override
+    @Transactional
     public String createCheckoutSessionUrl(UUID paymentId) {
         if (secretKey == null || secretKey.isBlank()) {
             throw new IllegalStateException("Stripe ist auf diesem Server nicht konfiguriert");
         }
 
-        Payment payment = paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment not found: " + paymentId));
         authorizationService.requireOwnerOrAdmin(payment.getBooking().getUser().getId());
 
         if (payment.getStatus() == PaymentStatus.PAID) {
             throw new IllegalStateException("Payment is already marked as paid");
+        }
+
+        String existingSessionId = payment.getStripeCheckoutSessionId();
+        if (existingSessionId != null && !existingSessionId.isBlank()) {
+            try {
+                Session existing = stripeGateway.retrieveSession(existingSessionId);
+                String status = existing.getStatus();
+                if ("open".equals(status) && existing.getUrl() != null) {
+                    return existing.getUrl();
+                }
+                if ("complete".equals(status)) {
+                    // Paid at Stripe, webhook not processed yet - a new session would allow a second payment.
+                    throw new IllegalStateException("Zahlung wird gerade bestätigt");
+                }
+                // "expired" (or anything else unusable): fall through to a new session.
+            } catch (StripeException e) {
+                log.warn("[stripe] session {} of payment {} could not be retrieved, creating a new one: {}",
+                        existingSessionId, paymentId, e.getMessage());
+            }
         }
 
         // amount is already stored with scale 2 (DB column precision=10, scale=2) - setScale
@@ -75,11 +114,11 @@ public class StripeServiceImpl implements StripeService {
                 + " – " + DATE_FORMAT.format(payment.getBooking().getEndTime());
 
         try {
-            StripeClient client = new StripeClient(secretKey);
             SessionCreateParams params = SessionCreateParams.builder()
                     .setMode(SessionCreateParams.Mode.PAYMENT)
-                    .setSuccessUrl(frontendUrl + "/profile?payment=success")
-                    .setCancelUrl(frontendUrl + "/profile?payment=cancelled")
+                    .setSuccessUrl(buildReturnUrl(payment.getBooking().getBookingId(), "success"))
+                    .setCancelUrl(buildReturnUrl(payment.getBooking().getBookingId(), "cancelled"))
+                    .setExpiresAt(Instant.now().plus(SESSION_VALIDITY).plus(STRIPE_EXPIRY_MARGIN).getEpochSecond())
                     // Read back in the webhook (handleWebhookEvent below) to find the matching
                     // Payment row - the only correlation the webhook actually relies on.
                     .setClientReferenceId(payment.getId().toString())
@@ -95,11 +134,9 @@ public class StripeServiceImpl implements StripeService {
                             .build())
                     .build();
 
-            Session session = client.v1().checkout().sessions().create(params);
+            Session session = stripeGateway.createSession(params);
 
-            // Traceability/idempotency only - not what the webhook uses to find this payment
-            // (that's client_reference_id above), so a save failure here would still leave a
-            // working checkout, just without this audit trail.
+            // Read on the next call to reuse this session while it is still open.
             payment.setStripeCheckoutSessionId(session.getId());
             paymentRepository.save(payment);
 
@@ -121,6 +158,10 @@ public class StripeServiceImpl implements StripeService {
         } catch (SignatureVerificationException e) {
             // The one thing standing between "public, unauthenticated endpoint" and "anyone can
             // mark any booking as paid for free" - see docs/stripe-payments.md.
+            // Logged here because GlobalExceptionHandler turns this into a plain 400 without
+            // logging: otherwise a wrong STRIPE_WEBHOOK_SECRET only shows up in Stripe's own
+            // delivery log, not in Loki/Grafana. Neither the secret nor the header is logged.
+            log.warn("[stripe] webhook rejected: invalid signature - check STRIPE_WEBHOOK_SECRET");
             throw new IllegalArgumentException("Invalid Stripe webhook signature", e);
         }
 
@@ -154,22 +195,7 @@ public class StripeServiceImpl implements StripeService {
             return;
         }
 
-        Payment payment = paymentRepository.findById(paymentId).orElse(null);
-        if (payment == null) {
-            log.warn("[stripe] checkout.session.completed event {} references unknown payment {}", event.getId(), paymentId);
-            return;
-        }
-
-        // Stripe delivers webhooks at-least-once - a duplicate delivery for an already-confirmed
-        // payment is expected, not an error, so this stays at DEBUG rather than INFO/WARN.
-        if (payment.getStatus() == PaymentStatus.PAID) {
-            log.debug("[stripe] payment {} already PAID, ignoring duplicate webhook delivery (event {})", paymentId, event.getId());
-            return;
-        }
-
-        paymentService.markPaid(payment);
-        // The one log line that actually matters for debugging "did the webhook work?" locally -
-        // everything above this point in the method only logs when something looked off.
-        log.info("[stripe] payment {} marked PAID via webhook (event {})", paymentId, event.getId());
+        // Loading, locking and state change happen in one transaction inside PaymentService.
+        paymentService.applyStripePayment(paymentId, session, event.getId());
     }
 }

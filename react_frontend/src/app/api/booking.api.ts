@@ -37,6 +37,10 @@ export async function fetchBookings(): Promise<Booking[]> {
   return Array.isArray(data) ? data : [];
 }
 
+export async function fetchBooking(bookingId: string): Promise<Booking> {
+  return apiFetch<Booking>(`${BASE}/get/${bookingId}`);
+}
+
 export async function createBooking(payload: CreateBookingRequest): Promise<Booking> {
   return apiFetch<Booking>(`${BASE}/add`, { method: "POST", body: payload });
 }
