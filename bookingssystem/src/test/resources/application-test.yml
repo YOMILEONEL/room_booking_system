@@ -1,0 +1,31 @@
+spring:
+  datasource:
+    url: "jdbc:h2:mem:bookingssystem;DB_CLOSE_DELAY=-1;MODE=MySQL"
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.H2Dialect
+        hbm2ddl:
+          halt_on_error: true
+
+  flyway:
+    enabled: false
+
+security:
+  jwt:
+    secret: test-only-secret-key-not-for-production-use-0123456789
+    issuer: bookingssystem-test
+    accessTokenTtlMinutes: 60
+    refreshTokenTtlDays: 30
+    passwordResetTokenTtlMinutes: 30
+
+app:
+  rate-limit:
+    # Off in tests: the RateLimiter bean's counters persist for the shared test Spring context, so
+    # unrelated integration tests calling /api/register etc. would trip each other's limits.
+    enabled: false

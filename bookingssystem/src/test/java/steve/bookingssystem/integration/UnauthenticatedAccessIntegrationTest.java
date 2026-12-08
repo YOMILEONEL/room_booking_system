@@ -68,7 +68,7 @@ class UnauthenticatedAccessIntegrationTest {
                                 "phoneNumber", "0123456789"))))
                 .andExpect(status().isOk());
 
-        // Same secret/issuer as application-test.properties; signature and user are valid,
+        // Same secret/issuer as application-test.yml; signature and user are valid,
         // only "exp" lies in the past.
         SecretKey key = Keys.hmacShaKeyFor(
                 "test-only-secret-key-not-for-production-use-0123456789".getBytes(StandardCharsets.UTF_8));

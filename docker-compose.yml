@@ -10,8 +10,13 @@ services:
       - ./bookingssystem/.env
     environment:
       
-      SPRING_FLYWAY_ENABLED: "false"
-      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      # Flyway migriert das Schema, Hibernate prueft nur (validate). Notfall-Rueckfall ueber die
+      # Root-.env: SPRING_FLYWAY_ENABLED=false und SPRING_JPA_HIBERNATE_DDL_AUTO=update
+      # (siehe bookingssystem/src/main/resources/db/migration/README.md).
+      SPRING_FLYWAY_ENABLED: ${SPRING_FLYWAY_ENABLED:-true}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO:-validate}
+      # Nur fuer den ersten Start auf der bestehenden DB ohne Flyway-Historie (siehe db/migration/README.md).
+      SPRING_FLYWAY_BASELINE_ON_MIGRATE: ${SPRING_FLYWAY_BASELINE_ON_MIGRATE:-false}
       
       APP_LOG_PASSWORD_RESET_TOKENS: "true"
       

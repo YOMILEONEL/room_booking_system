@@ -31,7 +31,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private final RateLimiter rateLimiter;
 
-    // Off by default in the "test" profile (see application-test.properties): the RateLimiter
+    // Off by default in the "test" profile (see application-test.yml): the RateLimiter
     // bean is a singleton whose counters persist for the lifetime of the (often test-context-
     // shared) Spring context, so unrelated integration tests hammering /api/register etc. would
     // otherwise start tripping each other's limits. The throttling logic itself is covered by
