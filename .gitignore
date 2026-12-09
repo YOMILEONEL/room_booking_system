@@ -6,3 +6,9 @@ compose-up.log
 
 # Orchestrator-Pipeline (Plan/Summary der /feature-Läufe)
 .work/
+
+# Lokal erzeugte TLS-Zertifikate inkl. privatem Schluessel (neu erzeugen mit nginx/generate-cert.sh)
+nginx/certs/
+
+# JVM-Absturzprotokolle
+hs_err_pid*.log
