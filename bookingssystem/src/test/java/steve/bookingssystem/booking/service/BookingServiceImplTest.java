@@ -134,7 +134,7 @@ class BookingServiceImplTest {
         when(roomRepository.findById(ROOM_ID)).thenReturn(Optional.of(room(new BigDecimal("100.00"))));
         when(userRepository.findById(USER_ID)).thenReturn(Optional.of(user()));
         when(bookingRepository.findOverlapping(eq(ROOM_ID), any(), any(), eq(null))).thenReturn(List.of());
-        when(discountCodeService.applyDiscount(eq("SUMMER10"), any(BigDecimal.class)))
+        when(discountCodeService.redeemDiscount(eq("SUMMER10"), any(BigDecimal.class), any(), any()))
                 .thenReturn(new BigDecimal("270.00"));
 
         BookingResponseDTO result = bookingService.addBooking(

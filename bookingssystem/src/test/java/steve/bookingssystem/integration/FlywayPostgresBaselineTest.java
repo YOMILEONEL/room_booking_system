@@ -38,10 +38,11 @@ class FlywayPostgresBaselineTest {
     }
 
     @Test
-    void existingDatabaseWithoutHistory_baselinesV1_thenRunsV2() {
+    void existingDatabaseWithoutHistory_baselinesV1_thenRunsV2AndV3() {
         MigrationInfo[] applied = flyway.info().applied();
-        assertThat(applied).extracting(i -> i.getVersion().toString()).containsExactly("1", "2");
+        assertThat(applied).extracting(i -> i.getVersion().toString()).containsExactly("1", "2", "3");
         assertThat(applied[0].getState()).isEqualTo(MigrationState.BASELINE);
         assertThat(applied[1].getState()).isEqualTo(MigrationState.SUCCESS);
+        assertThat(applied[2].getState()).isEqualTo(MigrationState.SUCCESS);
     }
 }

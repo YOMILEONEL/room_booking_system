@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import NavBar from "../components/NavBar";
 import Footer from "../components/Footer";
 import BookingTable from "../components/BookingTable";
+import MyDiscountCodes from "../components/MyDiscountCodes";
 import {
   fetchUser,
   updateUser,
@@ -47,6 +48,7 @@ export default function ProfilePage() {
   const userId = session?.user?.id ?? null;
 
   const [userDetails, setUserDetails] = React.useState<User | null>(null);
+  const [discountReloadKey, setDiscountReloadKey] = React.useState(0);
 
   const [editEmail, setEditEmail] = React.useState(false);
   const [email, setEmail] = React.useState("");
@@ -103,6 +105,7 @@ export default function ProfilePage() {
   }
 
   const isOrganisation = userDetails?.customerType === "ORGANISATION";
+  const showDiscountCodes = !!userDetails && !isOrganisation && session?.user?.role !== "ADMIN";
   const currentDisplayName = userDetails ? computeDisplayName(userDetails) : null;
 
   const handleSaveEmail = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -457,7 +460,9 @@ export default function ProfilePage() {
           </Card>
         </div>
 
-        <BookingTable />
+        {showDiscountCodes && <MyDiscountCodes reloadKey={discountReloadKey} />}
+
+        <BookingTable onBookingDeleted={() => setDiscountReloadKey((k) => k + 1)} />
       </div>
 
       <Footer />
