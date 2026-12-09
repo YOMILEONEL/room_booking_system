@@ -62,6 +62,10 @@ public class BookingServiceImpl implements BookingService {
             throw new BookingConflictException("Laufende Buchungen können nicht gelöscht werden");
         }
 
+        // Free a customer-bound code consumed by this booking explicitly (not only via the FK's
+        // ON DELETE SET NULL) so the entity state and the DB agree before the delete.
+        discountCodeService.releaseForBooking(booking);
+
         bookingRepository.delete(booking);
     }
 
@@ -161,7 +165,7 @@ public class BookingServiceImpl implements BookingService {
                 throw new IllegalArgumentException(
                         "Organisationen erhalten bereits reduzierte Preise und können keine Rabattcodes einlösen.");
             }
-            amount = discountCodeService.applyDiscount(discountCode, amount);
+            amount = discountCodeService.redeemDiscount(discountCode, amount, user, newBooking);
         }
 
         Payment payment = new Payment();

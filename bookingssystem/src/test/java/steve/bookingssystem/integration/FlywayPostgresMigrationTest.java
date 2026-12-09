@@ -41,9 +41,9 @@ class FlywayPostgresMigrationTest {
     }
 
     @Test
-    void emptyDatabase_runsV1AndV2_andHibernateValidates() {
+    void emptyDatabase_runsV1ToV3_andHibernateValidates() {
         assertThat(flyway.info().applied()).extracting(MigrationInfo::getVersion)
-                .extracting(Object::toString).containsExactly("1", "2");
+                .extracting(Object::toString).containsExactly("1", "2", "3");
         assertThat(flyway.info().applied()).extracting(MigrationInfo::getState)
                 .containsOnly(MigrationState.SUCCESS);
         assertThat(jdbcTemplate.queryForObject(

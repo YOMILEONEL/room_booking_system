@@ -12,7 +12,7 @@ import { Card, Badge, Button, Alert, ConfirmDialog } from "./ui";
 
 const currency = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 
-const BookingTable: React.FC = () => {
+const BookingTable: React.FC<{ onBookingDeleted?: () => void }> = ({ onBookingDeleted }) => {
   const { data: session } = useSession();
   const userId = session?.user?.id ?? null;
   const isAdmin = session?.user?.role === "ADMIN";
@@ -70,6 +70,7 @@ const BookingTable: React.FC = () => {
     try {
       await deleteBooking(pendingDeleteId);
       setBookings((prev) => prev.filter((b) => b.bookingId !== pendingDeleteId));
+      onBookingDeleted?.();
     } catch (err) {
       console.error(err);
       setActionError(extractErrorMessage(err, "Fehler beim Löschen"));

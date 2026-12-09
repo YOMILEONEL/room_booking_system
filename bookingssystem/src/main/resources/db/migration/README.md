@@ -8,11 +8,13 @@ Hibernate prueft das Schema nur (`ddl-auto=validate`) und aendert es nie selbst.
 - `V1__baseline_schema.sql`: Schema aller Entities vor Task 009, per Hibernate-Schema-Export
   (`PostgreSQLDialect`) erzeugt und bereinigt.
 - `V2__add_duplicate_payments.sql`: Tabelle `duplicate_payments` und `payments.paid_stripe_session_id`.
-- Neue Migrationen ab `V3__beschreibung.sql`. Bestehende Dateien nie aendern.
+- `V3__add_customer_bound_discount_codes.sql`: `discount_codes.customer_id`, `consumed_at`,
+  `consumed_by_booking_id` (alle nullable, FK auf `users` mit `ON DELETE CASCADE`, FK auf `booking` mit `ON DELETE SET NULL`).
+- Neue Migrationen ab `V4__beschreibung.sql`. Bestehende Dateien nie aendern.
 
 ## Leere Datenbank
 
-Flyway fuehrt V1 und V2 der Reihe nach aus.
+Flyway fuehrt V1, V2 und V3 der Reihe nach aus.
 
 ## Erster Start auf der bestehenden Supabase-DB (ohne `flyway_schema_history`)
 
@@ -25,7 +27,7 @@ $env:SPRING_FLYWAY_BASELINE_ON_MIGRATE="true"; docker compose up -d --build back
 ```
 
 Danach `Remove-Item Env:SPRING_FLYWAY_BASELINE_ON_MIGRATE`. Im Log pruefen:
-"Successfully baselined schema with version: 1" und "Successfully applied 1 migration" (V2).
+"Successfully baselined schema with version: 1" und "Successfully applied 2 migrations" (V2, V3).
 V1 wird dabei nur als Baseline markiert, nicht ausgefuehrt. Spaetere Starts laufen ohne das Flag.
 `validate` schlaegt fehl, wenn das bestehende Schema von den Entities abweicht - vorher einen
 Supabase-Branch/Backup anlegen.
@@ -74,5 +76,5 @@ MIGRATION_TEST_DB_URL=jdbc:postgresql://localhost:55432/bookingssystem MIGRATION
 docker stop flyway-test-pg
 ```
 
-Faelle: leere DB (V1+V2), bestehende DB mit `baseline-on-migrate=true` (V1 = Baseline, V2 laeuft) und
+Faelle: leere DB (V1-V3), bestehende DB mit `baseline-on-migrate=true` (V1 = Baseline, V2+V3 laufen) und
 bestehende DB ohne das Flag (Flyway bricht ab statt still zu baselinen).
